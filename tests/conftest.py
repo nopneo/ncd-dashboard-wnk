@@ -81,10 +81,12 @@ def _reset_hdc_failure_memory():
     hdc._FAILED.clear()
     hdc._NOROWS.clear()
     hdc.LAST_ERROR.clear()
+    hdc._cooldown_until = 0.0
     yield
     hdc._FAILED.clear()
     hdc._NOROWS.clear()
     hdc.LAST_ERROR.clear()
+    hdc._cooldown_until = 0.0
 
 
 @pytest.fixture(autouse=True)

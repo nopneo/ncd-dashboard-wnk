@@ -184,7 +184,8 @@ def _visits(p):
 
 HDC_FAIL_HINT = ("ตรวจ 3 เรื่อง: ① เซิร์ฟเวอร์ออกอินเทอร์เน็ตไป opendata.moph.go.th พอร์ต 443 ได้ไหม (ถ้าต้องผ่าน proxy ตั้ง HTTPS_PROXY ให้ service) "
                  "② ผู้ใช้ที่รัน service เขียนโฟลเดอร์ data/ ได้ไหม ③ NCD_HDC_PROVINCE / NCD_HDC_DISTRICT ตรงรหัสของ รพ. ไหม — "
-                 "สรุปทั้งหมดรันได้ที่ python setup_check.py")
+                 "สรุปทั้งหมดรันได้ที่ python setup_check.py · ถ้าสาเหตุเป็น HTTP 429/404 = ต้นทางจำกัดความถี่หรือไม่ว่างชั่วคราว (ต่อเน็ตได้แล้ว) "
+                 "แอปรอตาม Retry-After และลองรอบใหม่เองทุกชั่วโมง — อย่ารีสตาร์ตหรือเรียก API ซ้ำถี่ ๆ")
 
 
 def _hdc_failures():

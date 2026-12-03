@@ -87,8 +87,24 @@ class NoRows(ValueError):
 INTERACTIVE_BUDGET = 20
 
 
+#: โดน 429 → หยุดไล่ดึงตารางต่อไปทั้งรอบ sync เป็นเวลานี้ (วินาที) — ขอต่อทั้งที่ถูกจำกัดอยู่มีแต่ทำให้โดนนานขึ้น
+COOLDOWN_429 = 600
+_cooldown_until = 0.0
+#: เพดานของ Retry-After ที่ยอมรอต่อครั้ง (วินาที) — ต้นทางส่งค่าใหญ่ผิดปกติมาก็ไม่ค้างเธรดนานเกินไป
+MAX_RETRY_AFTER = 300
+
+
+def _retry_after(err):
+    """ค่า Retry-After (วินาที) จากการตอบ 429 ของต้นทาง · ไม่มี/อ่านไม่ได้ (เช่นเป็นวันที่) → None · จำกัดไม่เกิน MAX_RETRY_AFTER"""
+    try:
+        v = float(err.headers.get("Retry-After"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return min(max(v, 1.0), float(MAX_RETRY_AFTER)) if v == v else None       # v == v กัน NaN
+
+
 def _post(body, tries=5, timeout=60):
-    """เรียก API แบบสุภาพ: เว้นช่วงระหว่างคำขอ และถอยรอเมื่อโดนจำกัดความถี่ (429)"""
+    """เรียก API แบบสุภาพ: เว้นช่วงระหว่างคำขอ และถอยรอเมื่อโดนจำกัดความถี่ (429) — รอตาม Retry-After ของต้นทางถ้ามี"""
     last = None
     for k in range(tries):
         try:
@@ -99,10 +115,15 @@ def _post(body, tries=5, timeout=60):
                 return json.load(r)
         except urllib.error.HTTPError as e:
             last = e
-            time.sleep(20 * (k + 1) if e.code == 429 else 3 * (k + 1))
+            wait = 3 * (k + 1)
+            if e.code == 429:
+                ra = _retry_after(e)
+                wait = ra + 2 if ra is not None else 20 * (k + 1)
         except Exception as e:      # noqa: BLE001
             last = e
-            time.sleep(3 * (k + 1))
+            wait = 3 * (k + 1)
+        if k < tries - 1:           # รอบสุดท้ายไม่มีรอบต่อไป ไม่ต้องรอ
+            time.sleep(wait)
     raise last
 
 
@@ -188,6 +209,7 @@ def fetch_table(table: str, fy: int, hospcode: Optional[str] = None, refresh: bo
     """ดึงจาก API จริง (ใช้ผ่าน sync() หรือสคริปต์อุ่นแคชเท่านั้น — หน้าเว็บใช้ get() ที่อ่านแคช)
     patient=False (ค่าเริ่มต้น, ตอนเปิดหน้าเว็บ): ลองครั้งเดียว timeout สั้น งบเวลารวม 20 วินาที และจำการล้มไว้ 2 นาที
     patient=True (สคริปต์อุ่นแคช/เบื้องหลัง): ลองซ้ำและถอยรอตามปกติ"""
+    global _cooldown_until
     key = f"{table}|{fy}"
     cache = _load()
     entry = cache.get(key)
@@ -221,6 +243,8 @@ def fetch_table(table: str, fy: int, hospcode: Optional[str] = None, refresh: bo
             _log.info("HDC %s ปี %s: %s", table, fy, e)
         elif "เพิ่งดึงไม่สำเร็จ" not in str(e):
             _FAILED[key] = time.time()
+            if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                _cooldown_until = time.time() + max(COOLDOWN_429, _retry_after(e) or 0)
             LAST_ERROR[key] = f"{type(e).__name__}: {e}"
             _log.warning("HDC %s ปี %s ดึงไม่สำเร็จ — %s: %s", table, fy, type(e).__name__, e)
         if entry:
@@ -283,8 +307,8 @@ def sync(fy: int, tables=None) -> dict:
             out["fresh"].append(table)
             continue
         now = time.time()
-        if now - _NOROWS.get(key, 0) < EMPTY_WAIT or now - _FAILED.get(key, 0) < RETRY_AFTER:
-            out["waiting"].append(table)
+        if now < _cooldown_until or now - _NOROWS.get(key, 0) < EMPTY_WAIT or now - _FAILED.get(key, 0) < RETRY_AFTER:
+            out["waiting"].append(table)        # โดน 429 อยู่ (ทั้งรอบ ไม่ใช่เฉพาะตาราง) หรือเพิ่งล้ม/ยังไม่มีข้อมูล → รอรอบหน้า
             continue
         r = fetch_table(table, fy, refresh=True, patient=True)
         if r.error is None and not r.stale:
