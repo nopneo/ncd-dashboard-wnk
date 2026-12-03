@@ -43,7 +43,7 @@ LIST_PAGES = {"ckd": ckd.patient_list, "dm": _dm_list,
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("text/javascript", ".js")
 
-VERSION = "0.1.11"
+VERSION = "0.1.12"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

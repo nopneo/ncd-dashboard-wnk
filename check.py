@@ -182,12 +182,32 @@ def _visits(p):
     return [_row("visit ล่าสุด (ovst)", "ข้อมูลควรเป็นปัจจุบัน", f"{ui.thai_date(d)}" if d else "ไม่พบข้อมูล", "warn" if stale else "ok")]
 
 
+HDC_FAIL_HINT = ("ตรวจ 3 เรื่อง: ① เซิร์ฟเวอร์ออกอินเทอร์เน็ตไป opendata.moph.go.th พอร์ต 443 ได้ไหม (ถ้าต้องผ่าน proxy ตั้ง HTTPS_PROXY ให้ service) "
+                 "② ผู้ใช้ที่รัน service เขียนโฟลเดอร์ data/ ได้ไหม ③ NCD_HDC_PROVINCE / NCD_HDC_DISTRICT ตรงรหัสของ รพ. ไหม — "
+                 "สรุปทั้งหมดรันได้ที่ python setup_check.py")
+
+
+def _hdc_failures():
+    """สาเหตุที่ดึง HDC ไม่ได้ล่าสุด (รวมสาเหตุเดียวกันหลายตาราง) — มีเฉพาะที่เกิดในโปรเจกต์นี้ตั้งแต่เริ่มรัน"""
+    causes = {}
+    for msg in hdc.LAST_ERROR.values():
+        causes[msg] = causes.get(msg, 0) + 1
+    if not causes:
+        return []
+    found = " · ".join(f"{m[:160]} ({n} ตาราง)" for m, n in sorted(causes.items(), key=lambda kv: -kv[1])[:3])
+    return [_row("HDC ดึงล่าสุดล้มเหลว", f"จังหวัด {hdc.PROVINCE} อำเภอ {hdc.DISTRICT}", found, "warn",
+                 "NCD_HDC_PROVINCE / NCD_HDC_DISTRICT · " + HDC_FAIL_HINT)]
+
+
 def _hdc(p):
-    entries = {k: v for k, v in hdc._load().items() if k.endswith(f"|{p.fy}")}
+    area = f"จังหวัด {hdc.PROVINCE} อำเภอ {hdc.DISTRICT}"
+    entries = {k: v for k, v in hdc._load().items() if k.endswith(f"|{p.fy}") and hdc.entry_ok(v)}
     if not entries:
-        return [_row("HDC แคชปีงบ", f"ปีงบ {p.fy}", "ยังไม่มีข้อมูล HDC ของปีงบนี้ (HDC อาจยังไม่ปล่อย) — หน้า HDC จะแสดงข้อมูลล่าสุดที่เคยดึงไว้ของปีก่อนหน้า · ระบบถามใหม่วันละครั้ง", "warn", "NCD_HDC_DISTRICT")]
+        return [_row("HDC แคชปีงบ", f"ปีงบ {p.fy} · {area}", "ยังไม่มีข้อมูล HDC ของปีงบนี้ (HDC อาจยังไม่ปล่อย หรือเพิ่งเปลี่ยนจังหวัด/อำเภอ — ข้อมูลของที่อื่นไม่ถูกนำมาแสดง) "
+                     "— หน้า HDC จะแสดงข้อมูลล่าสุดที่เคยดึงไว้ของปีก่อนหน้า · ระบบถามใหม่วันละครั้ง", "warn", "NCD_HDC_PROVINCE / NCD_HDC_DISTRICT")] + _hdc_failures()
     latest = max(datetime.fromisoformat(v["fetched_at"]) for v in entries.values())
-    return [_row("HDC แคชปีงบ", f"อำเภอ {hdc.DISTRICT}", f"แคช {len(entries)} ตาราง · ดึงล่าสุด {ui.thai_date(latest.date())}", "ok", "NCD_HDC_DISTRICT")]
+    return [_row("HDC แคชปีงบ", area, f"แคช {len(entries)} ตาราง · ดึงล่าสุด {ui.thai_date(latest.date())}", "ok",
+                 "NCD_HDC_PROVINCE / NCD_HDC_DISTRICT")] + _hdc_failures()
 
 
 def _thresholds(p):

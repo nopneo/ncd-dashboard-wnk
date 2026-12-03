@@ -109,6 +109,31 @@ def test_hdc_row_reports_cache(fake_db, monkeypatch):
     assert row(check.audit(P), "HDC")["status"] == "warn"
 
 
+def test_hdc_row_ignores_cache_of_another_district(fake_db, monkeypatch):
+    monkeypatch.setattr(hdc, "PROVINCE", "51")
+    monkeypatch.setattr(hdc, "DISTRICT", "5104")
+    monkeypatch.setattr(hdc, "_load", lambda: {"s_ht_control|2569": {"fetched_at": "2026-11-04T10:00:00", "area": "30/3025"}})
+    r = row(check.audit(P), "HDC แคชปีงบ")
+    assert r["status"] == "warn" and "5104" in r["app_uses"]            # แสดงจังหวัด/อำเภอที่แอปใช้อยู่จริง
+
+
+def test_hdc_failure_causes_are_listed_with_hints(fake_db, monkeypatch):
+    monkeypatch.setattr(hdc, "_load", lambda: {})
+    monkeypatch.setattr(hdc, "LAST_ERROR", {"s_ht_control|2569": "URLError: <urlopen error [Errno 101] Network is unreachable>",
+                                            "s_dm_control|2569": "URLError: <urlopen error [Errno 101] Network is unreachable>",
+                                            "s_ht_screen|2569": "PermissionError: [Errno 13] Permission denied"})
+    r = row(check.audit(P), "HDC ดึงล่าสุด")
+    assert r["status"] == "warn"
+    assert "Network is unreachable" in r["found"] and "2 ตาราง" in r["found"] and "Permission denied" in r["found"]
+    assert "HTTPS_PROXY" in r["env_hint"] and "data" in r["env_hint"]
+
+
+def test_hdc_no_failure_row_when_nothing_failed(fake_db, monkeypatch):
+    monkeypatch.setattr(hdc, "_load", lambda: {})
+    monkeypatch.setattr(hdc, "LAST_ERROR", {})
+    assert not [r for r in check.audit(P) if r["item"].startswith("HDC ดึงล่าสุด")]
+
+
 def test_summary_counts():
     rows = [{"status": "ok"}, {"status": "ok"}, {"status": "warn"}, {"status": "error"}]
     assert check.summary(rows) == {"ok": 2, "warn": 1, "error": 1}

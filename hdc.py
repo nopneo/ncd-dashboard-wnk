@@ -14,11 +14,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, Optional
@@ -64,6 +66,19 @@ FAIL_TTL = 120
 _NOROWS = {}
 RETRY_AFTER = 3600
 EMPTY_WAIT = 24 * 3600
+#: สาเหตุจริงของการดึงล้มเหลวล่าสุด (ต่อ ตาราง|ปี) "ชนิด: ข้อความ" — หน้าเว็บสาธารณะแสดงแค่ชนิด รายละเอียดดูที่ journal และหน้า /check (เฉพาะ LAN)
+LAST_ERROR: Dict[str, str] = {}
+_log = logging.getLogger("ncd.hdc")
+
+
+def _area() -> str:
+    return f"{PROVINCE}/{DISTRICT}"
+
+
+def entry_ok(entry) -> bool:
+    """แคชรายการนี้เป็นของจังหวัด/อำเภอที่ตั้งไว้ตอนนี้หรือไม่ — เปลี่ยน NCD_HDC_PROVINCE/DISTRICT หลังติดตั้งแล้วต้องไม่แสดงตัวเลขของที่อื่น
+    (แคชรุ่นเก่าที่ยังไม่มี area ยอมรับไว้ ไม่งั้นหน้า HDC จะว่างจนกว่าจะดึงใหม่)"""
+    return isinstance(entry, dict) and entry.get("area", _area()) == _area()
 
 
 class NoRows(ValueError):
@@ -176,6 +191,8 @@ def fetch_table(table: str, fy: int, hospcode: Optional[str] = None, refresh: bo
     key = f"{table}|{fy}"
     cache = _load()
     entry = cache.get(key)
+    if not entry_ok(entry):
+        entry = None                    # แคชของจังหวัด/อำเภออื่น: ไม่ใช้ ไม่นับว่าสด และไม่คืนเป็นข้อมูลสำรอง
     if entry and not refresh:
         try:
             if datetime.now() - datetime.fromisoformat(entry["fetched_at"]) < TTL:
@@ -189,21 +206,41 @@ def fetch_table(table: str, fy: int, hospcode: Optional[str] = None, refresh: bo
         if not rows:
             raise NoRows(f"ไม่พบแถวของอำเภอ {DISTRICT}")
         totals, by_unit = _aggregate(rows)
-        entry = {"fetched_at": datetime.now().isoformat(timespec="seconds"),
+        entry = {"fetched_at": datetime.now().isoformat(timespec="seconds"), "area": _area(),
                  "totals": totals, "by_unit": by_unit}
         cache[key] = entry
         _save(cache)
         _FAILED.pop(key, None)
         _NOROWS.pop(key, None)
+        LAST_ERROR.pop(key, None)
         return _result(entry, False, hospcode)
     except Exception as e:      # noqa: BLE001 — ล้มทุกกรณี: ใช้แคชเดิม ไม่ทับ
         if isinstance(e, NoRows):
             _NOROWS[key] = time.time()
+            LAST_ERROR[key] = f"{type(e).__name__}: {e}"
+            _log.info("HDC %s ปี %s: %s", table, fy, e)
         elif "เพิ่งดึงไม่สำเร็จ" not in str(e):
             _FAILED[key] = time.time()
+            LAST_ERROR[key] = f"{type(e).__name__}: {e}"
+            _log.warning("HDC %s ปี %s ดึงไม่สำเร็จ — %s: %s", table, fy, type(e).__name__, e)
         if entry:
             return _result(entry, True, hospcode)
         return HdcResult(error=f"HDC {table} ปี {fy}: ดึงข้อมูลไม่ได้ ({type(e).__name__})")
+
+
+def probe_area(table: str = "s_ht_screen_risk", fy: Optional[int] = None) -> dict:
+    """ลองดึงหน้าแรกของ HDC ของจังหวัดที่ตั้งไว้ แล้วนับแถวที่ areacode ขึ้นต้นด้วยอำเภอที่ตั้ง (ใช้ใน setup_check)
+    ดึงไม่ได้ (เครือข่าย/ไฟร์วอลล์/429/404) → ยก exception จริงให้ผู้เรียกแสดง · districts = รหัสที่พบมากสุดในจังหวัด ไว้เทียบเมื่อรหัสอำเภอผิด"""
+    j = _post({"tableName": table, "year": str(fy), "province": PROVINCE, "type": "json", "limit": 5000, "offset": 0},
+              tries=3, timeout=30)      # HDC ตอบ 429/404 ชั่วคราวได้ถี่เมื่อโดนจำกัดความถี่ — ลองซ้ำพร้อมถอยรอ (สูงสุดราว 1 นาที)
+    if not isinstance(j, dict) or not isinstance(j.get("data"), list):
+        raise ValueError("รูปแบบข้อมูลจาก HDC ไม่ถูกต้อง")
+    rows = j["data"]
+    n = len(DISTRICT)
+    mine = [x for x in rows if str(x.get("areacode", "")).startswith(DISTRICT)]
+    districts = Counter(str(x.get("areacode", ""))[:n] for x in rows)
+    return {"total": int(j.get("total") or len(rows)), "page_rows": len(rows), "district_rows": len(mine),
+            "districts": districts.most_common(12)}
 
 
 def _age(entry):
@@ -219,13 +256,13 @@ def get(table: str, fy: int, hospcode: Optional[str] = None, refresh: bool = Fal
     stale=True เมื่อการดึงรอบล่าสุดไม่สำเร็จ (ข้อมูลเก่ากว่า TTL + STALE_GRACE) หรือเป็นข้อมูลของปีงบอื่น"""
     cache = _load()
     entry = cache.get(f"{table}|{fy}")
-    if isinstance(entry, dict) and entry.get("by_unit") is not None:
+    if entry_ok(entry) and entry.get("by_unit") is not None:
         age = _age(entry)
         return _result(entry, age is None or age >= TTL + STALE_GRACE, hospcode)
     older = []
     for k, v in cache.items():
         name, _sep, y = k.partition("|")
-        if name == table and y.isdigit() and int(y) < fy and isinstance(v, dict) and v.get("by_unit") is not None:
+        if name == table and y.isdigit() and int(y) < fy and entry_ok(v) and v.get("by_unit") is not None:
             older.append((int(y), v))
     if older:
         y, v = max(older, key=lambda t: t[0])
@@ -241,7 +278,7 @@ def sync(fy: int, tables=None) -> dict:
     for table in (tables or TABLES):
         key = f"{table}|{fy}"
         entry = _load().get(key)
-        age = _age(entry) if isinstance(entry, dict) else None
+        age = _age(entry) if entry_ok(entry) else None          # แคชของอำเภออื่นไม่นับว่าสด
         if age is not None and age < TTL:
             out["fresh"].append(table)
             continue

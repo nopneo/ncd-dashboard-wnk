@@ -80,6 +80,16 @@ def _reset_hdc_failure_memory():
     import hdc
     hdc._FAILED.clear()
     hdc._NOROWS.clear()
+    hdc.LAST_ERROR.clear()
     yield
     hdc._FAILED.clear()
     hdc._NOROWS.clear()
+    hdc.LAST_ERROR.clear()
+
+
+@pytest.fixture(autouse=True)
+def _hdc_probe_offline(monkeypatch):
+    """setup_check.main() ตรวจ HDC ด้วย hdc.probe_area — test ปกติห้ามออกอินเทอร์เน็ตจริง (test ที่ต้องการค่าอื่นแทนเองได้)"""
+    import hdc
+    monkeypatch.setattr(hdc, "probe_area", lambda *a, **k: {"total": 10, "page_rows": 10, "district_rows": 3,
+                                                            "districts": [(hdc.DISTRICT, 3)]})

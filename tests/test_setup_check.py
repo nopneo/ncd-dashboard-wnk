@@ -1,5 +1,78 @@
+import urllib.error
+
+import pytest
+
 import db
+import hdc
 import setup_check
+
+
+# --- ตรวจ HDC: เซิร์ฟเวอร์ออกอินเทอร์เน็ตได้ · เขียนโฟลเดอร์แคชได้ · พบแถวของอำเภอที่ตั้ง -------------------
+
+@pytest.fixture
+def hdc_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(hdc, "CACHE_PATH", str(tmp_path / "data" / "hdc_cache.json"))
+    monkeypatch.setattr(hdc, "PROVINCE", "51")
+    monkeypatch.setattr(hdc, "DISTRICT", "5104")
+    setup_check.results.clear()
+    return tmp_path
+
+
+def lines(level):
+    return [m for lv, m in setup_check.results if lv == level]
+
+
+def test_hdc_ok_when_district_rows_found(hdc_env, monkeypatch):
+    monkeypatch.setattr(hdc, "probe_area", lambda *a, **k: {"total": 633, "page_rows": 633, "district_rows": 99, "districts": [("5101", 206), ("5104", 99)]})
+    setup_check.check_hdc()
+    assert any("พบแถวของอำเภอ 5104" in m and "99" in m for m in lines("ok"))
+    assert not lines("fail")
+
+
+def test_hdc_network_failure_is_a_failure_with_proxy_hint(hdc_env, monkeypatch):
+    def boom(*a, **k):
+        raise urllib.error.URLError("[Errno 101] Network is unreachable")
+    monkeypatch.setattr(hdc, "probe_area", boom)
+    setup_check.check_hdc()
+    msg = " ".join(lines("fail"))
+    assert "ต่อ HDC ไม่ได้" in msg and "URLError" in msg and "HTTPS_PROXY" in msg and "443" in msg
+
+
+def test_hdc_rate_limit_is_only_a_warning(hdc_env, monkeypatch):
+    def boom(*a, **k):
+        raise urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, None)
+    monkeypatch.setattr(hdc, "probe_area", boom)
+    setup_check.check_hdc()
+    assert not lines("fail") and any("429" in m for m in lines("warn"))
+
+
+def test_hdc_wrong_district_code_lists_the_districts_found(hdc_env, monkeypatch):
+    monkeypatch.setattr(hdc, "probe_area", lambda *a, **k: {"total": 633, "page_rows": 633, "district_rows": 0,
+                                                            "districts": [("5101", 206), ("5102", 76)]})
+    setup_check.check_hdc()
+    msg = " ".join(lines("fail"))
+    assert "ไม่พบแถวของอำเภอ 5104" in msg and "5101" in msg and "NCD_HDC_DISTRICT" in msg
+
+
+def test_hdc_cache_folder_not_writable_is_a_failure(tmp_path, monkeypatch):
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")                                           # ไฟล์ธรรมดา → สร้างโฟลเดอร์ใต้ไฟล์ไม่ได้
+    monkeypatch.setattr(hdc, "CACHE_PATH", str(blocker / "data" / "hdc_cache.json"))
+    monkeypatch.setattr(hdc, "probe_area", lambda *a, **k: {"total": 1, "page_rows": 1, "district_rows": 1, "districts": []})
+    setup_check.results.clear()
+    setup_check.check_hdc()
+    assert any("เขียนโฟลเดอร์แคชไม่ได้" in m for m in lines("fail"))
+
+
+def test_main_exit_1_when_hdc_unreachable_and_skippable(fake_db, monkeypatch, capsys, tmp_path):
+    fake_db.add("show grants", [{"g": "GRANT SELECT ON `hos`.* TO `ncd`@`%`"}])
+    fake_db.add("regexp", [{"name": "โรคเบาหวาน"}])
+    fake_db.add("max(vstdate)", [{"d": __import__("datetime").date.today()}])
+    monkeypatch.setattr(hdc, "CACHE_PATH", str(tmp_path / "d" / "c.json"))
+    monkeypatch.setattr(hdc, "probe_area", lambda *a, **k: (_ for _ in ()).throw(OSError("no route")))
+    assert setup_check.main(["--no-audit"]) == 1
+    assert "ต่อ HDC ไม่ได้" in capsys.readouterr().out
+    assert setup_check.main(["--no-audit", "--no-hdc"]) == 0
 
 
 def test_risky_privs_detects_write_rights():

@@ -2,6 +2,7 @@
 
     python setup_check.py              ตรวจสภาพแวดล้อม + ฐานข้อมูล + Data Audit (ปีงบปัจจุบัน)
     python setup_check.py --no-audit   ข้าม Data Audit (เร็วกว่า)
+    python setup_check.py --no-hdc     ข้ามการตรวจ HDC (ต่ออินเทอร์เน็ตไม่ได้โดยตั้งใจ)
     python setup_check.py --fy 2569    ตรวจ Data Audit ด้วยปีงบที่ระบุ
 
 อ่านฐานข้อมูลอย่างเดียว ไม่แก้ข้อมูลใน HOSxP · แสดงเฉพาะจำนวนนับ ไม่มีข้อมูลรายคน
@@ -14,6 +15,8 @@ import os
 import platform
 import re
 import sys
+import tempfile
+import urllib.error
 from datetime import date, datetime
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -83,8 +86,51 @@ def check_config():
         say("warn", "ยังไม่ตั้ง NCD_DATA_AUDITED=1 — หน้าเว็บจะแสดงแถบเตือน \"ตัวเลขยังไม่ได้ตรวจ\" จนกว่าจะตรวจกับรายงานเดิม")
 
 
+def check_hdc():
+    """ข้อมูลระดับอำเภอจาก HDC: เขียนโฟลเดอร์แคชได้ · เครื่องนี้ต่อ opendata.moph.go.th ได้ · พบแถวของอำเภอที่ตั้ง
+    (ติดตั้งบนเซิร์ฟเวอร์ที่มีไฟร์วอลล์/proxy หรือรัน service ด้วยผู้ใช้อื่น หน้า HDC จะว่างโดยไม่มีข้อความบอกสาเหตุ — ตรวจที่นี่)"""
+    import hdc
+    import periods
+    head("3. HDC (MoPH Open Data ระดับอำเภอ)")
+    say("info", f"จังหวัด {hdc.PROVINCE} · อำเภอ {hdc.DISTRICT} (NCD_HDC_PROVINCE / NCD_HDC_DISTRICT) · แคช {hdc.CACHE_PATH}")
+    folder = os.path.dirname(hdc.CACHE_PATH) or "."
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+        os.close(fd)
+        os.remove(tmp)
+        say("ok", f"เขียนโฟลเดอร์แคชได้ ({folder})")
+    except OSError as e:
+        say("fail", f"เขียนโฟลเดอร์แคชไม่ได้: {type(e).__name__} {str(e)[:120]} — ผู้ใช้ที่รัน service ต้องเขียน {folder} ได้ "
+                    "ไม่งั้นหน้า HDC จะขึ้น \"ดึงข้อมูลไม่ได้\" ตลอด")
+    fy = periods.fiscal_year(date.today())
+    try:
+        r = hdc.probe_area(fy=fy)
+        if r["page_rows"] == 0:             # ต้นปีงบ HDC อาจยังไม่ปล่อยข้อมูลปีใหม่ → ลองปีก่อนหน้า
+            fy, r = fy - 1, hdc.probe_area(fy=fy - 1)
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 429):
+            say("warn", f"HDC ตอบ HTTP {e.code} ({'จำกัดความถี่คำขอ' if e.code == 429 else 'ไม่พบข้อมูลชั่วคราว'}) — รอสักครู่แล้วรันใหม่ "
+                        "(ระบบดึงจริงเบื้องหลังจะลองซ้ำเอง)")
+        else:
+            say("fail", f"ต่อ HDC ไม่ได้: HTTPError {e.code} {str(e.reason)[:100]}")
+        return
+    except Exception as e:      # noqa: BLE001
+        say("fail", f"ต่อ HDC ไม่ได้: {type(e).__name__} {str(e)[:150]} — ตรวจว่าเครื่องนี้ออกอินเทอร์เน็ตไป opendata.moph.go.th "
+                    "พอร์ต 443 ได้ไหม · ถ้าต้องผ่าน proxy ให้ตั้ง HTTPS_PROXY ให้ service ด้วย (systemd: Environment=HTTPS_PROXY=...)")
+        return
+    if r["district_rows"]:
+        say("ok", f"ต่อ HDC ได้ · พบแถวของอำเภอ {hdc.DISTRICT} {r['district_rows']} แถว (ปีงบ {fy}, ทั้งจังหวัด {r['total']} แถว)")
+    elif r["page_rows"]:
+        found = ", ".join(f"{a} ({n} แถว)" for a, n in r["districts"][:8])
+        say("fail", f"ต่อ HDC ได้ แต่ไม่พบแถวของอำเภอ {hdc.DISTRICT} ในจังหวัด {hdc.PROVINCE} — ตรวจ NCD_HDC_DISTRICT "
+                    f"ต้องเป็นรหัสจังหวัด 2 หลัก + อำเภอ 2 หลัก · รหัสที่พบในจังหวัดนี้: {found}")
+    else:
+        say("warn", f"ต่อ HDC ได้ แต่จังหวัด {hdc.PROVINCE} ยังไม่มีข้อมูลปีงบ {fy} — ตรวจ NCD_HDC_PROVINCE")
+
+
 def check_db():
-    head("3. ฐานข้อมูล HOSxP")
+    head("4. ฐานข้อมูล HOSxP")
     import db
     try:
         row = db.fetch_one("select version() v", {})
@@ -129,7 +175,7 @@ def check_db():
 def check_audit(fy):
     import check
     import periods
-    head("4. Data Audit — รหัสของโรงพยาบาลนี้เทียบกับข้อมูลจริง")
+    head("5. Data Audit — รหัสของโรงพยาบาลนี้เทียบกับข้อมูลจริง")
     p = periods.make(fy) if fy else periods.parse({}, date.today())
     try:
         rows = check.audit(p)
@@ -149,6 +195,7 @@ def check_audit(fy):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--no-audit", action="store_true", help="ข้าม Data Audit")
+    ap.add_argument("--no-hdc", action="store_true", help="ข้ามการตรวจ HDC (เครื่องที่ตั้งใจไม่ต่ออินเทอร์เน็ต)")
     ap.add_argument("--fy", type=int, default=None, help="ปีงบประมาณ (พ.ศ.) ที่ใช้ตรวจ Data Audit")
     args = ap.parse_args(argv)
 
@@ -159,6 +206,8 @@ def main(argv=None):
         print("\nแก้ข้อ ✘ ด้านบนก่อน แล้วรันใหม่")
         return 1
     check_config()
+    if not args.no_hdc:
+        check_hdc()
     if check_db() and not args.no_audit:
         check_audit(args.fy)
 
