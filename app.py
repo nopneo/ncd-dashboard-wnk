@@ -17,6 +17,7 @@ from markupsafe import Markup
 
 import check
 import db
+import hosxp_gate
 import pages
 import periods
 import ui
@@ -102,6 +103,11 @@ class PrefixMiddleware:
 app = Flask(__name__)
 app.wsgi_app = PrefixMiddleware(app.wsgi_app)
 app.jinja_env.filters["n"] = ui.fmt_int
+#: หน้ารายชื่อผู้ป่วย (/list) และ /check ใน รพ. ต้อง login ด้วยชื่อ/รหัส HOSxP · NCD_HOSXP_LOGIN=0 เพื่อปิด
+#: secret key: NCD_SECRET_KEY (หรือ SECRET_KEY) — ไม่ได้ตั้ง = หน้าเหล่านี้ปิด (503)
+hosxp_gate.init(app, fetch_one=lambda sql, args: db.fetch_one(sql, args), from_lan=lambda: _on_lan(),
+                secret_key=os.getenv("NCD_SECRET_KEY") or os.getenv("SECRET_KEY", ""), cookie_name="ncd_session",
+                title="NCD Dashboard", enabled=os.getenv("NCD_HOSXP_LOGIN", "1") == "1")
 pages.load()
 _nl = logging.getLogger("ncd")                  # บันทึกผลการดึง HDC/อุ่นแคชลง stderr → journal
 if not _nl.handlers:
@@ -208,6 +214,7 @@ _check_lock = threading.Lock()
 
 
 @app.route("/check")
+@hosxp_gate.login_required
 def check_page():
     """Data Audit — เปิดเฉพาะ LAN (หลัง proxy ตรวจ X-Forwarded-For ด้วย)"""
     if not _on_lan() or not check.host_allowed(request.host):
@@ -226,6 +233,7 @@ def check_page():
 
 
 @app.route("/list/<key>/<ind>")
+@hosxp_gate.login_required
 def patient_list(key, ind):
     """รายชื่อผู้ป่วยจากตัวชี้วัด — เปิดเฉพาะเครือข่าย LAN ของ รพ. (จากอินเทอร์เน็ต/Cloudflare ได้ 403 โดยไม่แตะฐาน)"""
     p = periods.parse(request.args, _today())
