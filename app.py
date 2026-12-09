@@ -18,6 +18,7 @@ from markupsafe import Markup
 import check
 import db
 import hosxp_gate
+import login_notify
 import pages
 import periods
 import ui
@@ -107,7 +108,20 @@ app.jinja_env.filters["n"] = ui.fmt_int
 #: secret key: NCD_SECRET_KEY (หรือ SECRET_KEY) — ไม่ได้ตั้ง = หน้าเหล่านี้ปิด (503)
 hosxp_gate.init(app, fetch_one=lambda sql, args: db.fetch_one(sql, args), from_lan=lambda: _on_lan(),
                 secret_key=os.getenv("NCD_SECRET_KEY") or os.getenv("SECRET_KEY", ""), cookie_name="ncd_session",
-                title="NCD Dashboard", enabled=os.getenv("NCD_HOSXP_LOGIN", "1") == "1")
+                title="NCD Dashboard", enabled=os.getenv("NCD_HOSXP_LOGIN", "1") == "1",
+                events=lambda kind, user, ip: login_notify.record(kind, user, ip, via="hosxp",
+                                                                   admin=login_notify.listed_admin(user)),
+                client_ip=lambda: _client_ip())
+#: แจ้งเตือนการเข้าระบบเข้ากลุ่ม LINE (MOPH Notify) — ตั้งค่าที่ /notify (ปิดไว้เป็นค่าเริ่มต้น)
+#: เปิดหน้าตั้งค่าได้: ชื่อผู้ใช้ HOSxP ใน NCD_NOTIFY_ADMINS · เฉพาะเครื่องใน รพ. · เก็บค่าที่ NCD_DATA_DIR (ค่าเริ่มต้น ./data)
+def _hosxp_has(name):
+    row = db.fetch_one("select loginname as u from opduser where loginname = %s limit 1", (name,))
+    return str(row.get("u") or "") == name
+
+
+login_notify.init(app, data_dir=os.getenv("NCD_DATA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"),
+                  title="NCD Dashboard", current_user=hosxp_gate.current_user, from_lan=lambda: _on_lan(),
+                  admins=lambda: os.getenv("NCD_NOTIFY_ADMINS", ""), known_user=_hosxp_has)
 pages.load()
 _nl = logging.getLogger("ncd")                  # บันทึกผลการดึง HDC/อุ่นแคชลง stderr → journal
 if not _nl.handlers:
@@ -152,6 +166,15 @@ def list_url(page_key, ind, g):
     args = {k: request.args[k] for k in ("fy", "scope", "grp") if k in request.args}
     args["g"] = g
     return url_for("patient_list", key=page_key, ind=ind) + "?" + urlencode(args)
+
+
+def _client_ip():
+    """IP ผู้ใช้จริงหลัง Apache (ค่าท้ายสุดของ X-Forwarded-For ที่ Apache ต่อท้ายเอง) — ใช้นับรหัสผิด/บันทึก/แจ้งเตือน"""
+    peer = request.remote_addr
+    if peer not in ("127.0.0.1", "::1"):
+        return peer
+    xff = [x.strip() for x in request.headers.get("X-Forwarded-For", "").split(",") if x.strip()]
+    return xff[-1] if xff else peer
 
 
 def _on_lan():
