@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v={{ version }}">
 </head>
 <body class="{{ 'print' if print_mode else '' }}">
+{% include "_hosxp_bar.html" %}
 <div id="loadbar" aria-hidden="true"></div>
 <div class="shell">
   {% if not print_mode %}

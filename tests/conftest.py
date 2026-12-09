@@ -95,3 +95,10 @@ def _hdc_probe_offline(monkeypatch):
     import hdc
     monkeypatch.setattr(hdc, "probe_area", lambda *a, **k: {"total": 10, "page_rows": 10, "district_rows": 3,
                                                             "districts": [(hdc.DISTRICT, 3)]})
+
+
+@pytest.fixture(autouse=True)
+def hosxp_gate_off(monkeypatch):
+    """เทสต์เดิมทดสอบหน้ารายชื่อโดยไม่ login — ปิดด่าน HOSxP ไว้ (tests/test_hosxp_gate.py เปิดเอง)"""
+    from app import app
+    monkeypatch.setitem(app.extensions["hosxp_gate"], "enabled", False)
